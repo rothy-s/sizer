@@ -19,6 +19,9 @@ Pipeline (gravity-aligned input; `up` selects the vertical axis):
      width   = max secondary-axis extent within the forefoot region (the "ball").
      instep  = 95th-percentile dorsal height in a thin slice 62% of the way from heel to
                toe (the heel end is the one under the ankle, else the taller half).
+  6. Heel coverage: how wide the cluster is, near the floor, in the rear HEEL_ZONE_FRACTION
+     of the length. A heel the camera really saw is over half the ball width; a strip
+     along one side of it is not, and the length that ends on such a strip is unreliable.
 """
 
 from __future__ import annotations
@@ -37,6 +40,10 @@ INSTEP_HALF_WINDOW = 0.02   # ... over a slice of +/- this fraction of the lengt
 MAX_FLOOR_SLOPE = 0.12      # ignore a fitted floor steeper than this (m/m): not a floor
 GRID_CELL_M = 0.01          # isolation grid
 TIP_CORRECTION_MM = 26.0    # add back the toe+heel taper lost at the floor-band cut
+HEEL_ZONE_FRACTION = 0.20   # heel coverage is judged over this much of the length from the heel
+HEEL_LOW_MM = 40.0          # ... using points below this height (above is Achilles/leg)
+HEEL_BIN_MM = 10.0          # ... in steps this long; the widest step is the heel span
+HEEL_MIN_WIDTH_RATIO = 0.45 # heel span / ball width below this = heel only partly seen
 MIN_POINTS = 80
 FUSE_VOXEL_M = 0.005        # sweep fusion voxel
 FUSE_MIN_FRAMES = 3         # a voxel must be seen in this many frames to count as surface
@@ -68,6 +75,10 @@ class FootStages:
     # True when the heel end of the length comes from the ankle's footprint rather than
     # from heel points the camera actually saw (the heel sits under the ankle).
     heel_hidden: bool = False
+    # Widest 10 mm step of the heel zone, near the floor (mm); None before it is computed.
+    heel_span_mm: float | None = None
+    # "full" | "partial" | "none" (= heel_hidden). Anything but "full": length is unreliable.
+    heel_coverage: str | None = None
     ankle_cells: set = field(default_factory=set)   # ankle-slice cells joined to the cluster
     heel_at_tmin: bool | None = None        # which end of the long axis is the heel
     above: list = field(default_factory=list)   # points kept by the floor/leg height band
@@ -462,6 +473,23 @@ def measure_foot_stages(points, up: int = 1, seed=None,
                    if d_lo <= ((t - tmin) if heel_at_tmin else (tmax - t)) <= d_hi)
     instep_mm = _percentile(mid_h, 0.95) if mid_h else 0.0
     st.length_mm, st.ball_width_mm, st.instep_mm = length_mm, ball_width_mm, instep_mm
+
+    # Heel coverage: widest HEEL_BIN_MM step, among low points, in the rear of the foot.
+    zone_mm = HEEL_ZONE_FRACTION * length_mm - tip_correction_mm / 2
+    bins: dict[int, list[float]] = {}
+    for t, w, h in proj:
+        d = ((t - tmin) if heel_at_tmin else (tmax - t)) * 1000.0
+        if 0.0 <= d < zone_mm and h < HEEL_LOW_MM:
+            bins.setdefault(int(d // HEEL_BIN_MM), []).append(w)
+    heel_span_mm = max(((max(ws) - min(ws)) * 1000.0 for ws in bins.values() if len(ws) > 5),
+                       default=0.0)
+    st.heel_span_mm = heel_span_mm
+    if st.heel_hidden:
+        st.heel_coverage = "none"
+    elif heel_span_mm >= HEEL_MIN_WIDTH_RATIO * ball_width_mm:
+        st.heel_coverage = "full"
+    else:
+        st.heel_coverage = "partial"
 
     if not (120.0 < length_mm < 400.0 and 40.0 < ball_width_mm < 200.0):
         st.reject_reason = "implausible_size"

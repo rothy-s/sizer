@@ -118,6 +118,20 @@ def test_replay_flags_swift_python_disagreement(tmp_path):
     assert rejected.parity == "mismatch"
 
 
+def test_replay_warns_about_a_partly_seen_heel(tmp_path):
+    from test_mesh_foot_measurement import _narrow_heel
+    pts = _narrow_heel(make_foot(280, 100, 68, 0), 280, strip_mm=38)
+    m = measure_foot(pts, up=1, seed=(0.0, 0.0))
+    d = write_bundle(tmp_path, _meta("scan-strip", heel_coverage="full", measurement={
+        "length_mm": m.length_mm, "ball_width_mm": m.ball_width_mm, "arch_height_mm": m.instep_mm,
+    }), pts)
+    r = replay(read_bundle(d))
+    assert r.stages.heel_coverage == "partial"
+    assert any("only partly seen" in c for c in r.checks)
+    # The bundle claimed "full": the Swift/Python disagreement is called out too.
+    assert any("disagree" in c for c in r.checks)
+
+
 def test_replay_uses_the_constants_recorded_with_the_scan(tmp_path):
     base = replay(read_bundle(_foot_bundle(tmp_path, "scan-base")))
     algo = {"version": "1", "floor_band_mm": 10.0, "leg_cap_mm": 95.0, "tip_correction_mm": 0.0}

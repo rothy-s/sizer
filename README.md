@@ -104,5 +104,11 @@ showing each pipeline stage to scale (raw cloud → floor/leg cut → chosen clu
 aligned shape that gets measured → frame fusion). Each page also checks that the Python
 reference reproduces the number the Swift engine reported on-device.
 
+Each measured bundle also records `heel_coverage` (`full` / `partial` / `none`) and
+`heel_span_mm`: how wide the foot is, near the floor, in the rear 20% of its length. Under
+45% of the ball width means the camera saw only a strip of the heel, so the length is
+unreliable (one such sweep read 11 mm short). `partial` scans are kept and the app warns;
+`none` scans are rejected as `heel_not_seen`.
+
 The format is defined in `ios/FootSizer/FootSizer/ScanRecorder.swift` and mirrored by
 `server/scanlab/bundle.py`; both test suites pin the same literal bytes.

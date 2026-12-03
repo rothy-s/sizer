@@ -302,6 +302,8 @@ final class FootScanARViewController: UIViewController, ARSessionDelegate {
             hasPhoto: photo != nil
         )
         meta.heelHidden = result?.heelHidden
+        meta.heelCoverage = result?.heelCoverage.rawValue
+        meta.heelSpanMm = result?.heelSpanMm
         // Schema 2: points.f32 holds the raw per-frame samples; the engine input is their fusion.
         meta.schemaVersion = 2
         ScanRecorder.saveInBackground(
@@ -402,6 +404,18 @@ final class FootScanARViewController: UIViewController, ARSessionDelegate {
             return
         }
         recordScanAndReset(frame: frame, seed: seed, result: result, rejectReason: nil)
+        if result.heelCoverage == .partial {
+            // Only a strip of the heel was seen: the length can read about a centimetre short.
+            // The scan is kept (width and instep are fine) but the length is flagged.
+            let warning = String(
+                format: "Heel only partly seen: the %.0f mm length may be about 1 cm short. Width %.0f mm is fine. For a reliable length, scan again and bring the phone low and right round behind the heel.",
+                m.lengthMm, m.ballWidthMm
+            )
+            showProblem(warning)
+            onCaptured?(m)
+            onError?(warning)
+            return
+        }
         statusLabel.textColor = .white
         statusLabel.text = String(
             format: "Locked on ✓  %.0f × %.0f mm · arch %.0f mm (%d pts)",

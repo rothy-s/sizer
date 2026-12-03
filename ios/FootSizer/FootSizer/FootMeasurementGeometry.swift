@@ -21,6 +21,9 @@ import simd
 ///      ball width = max secondary extent in the forefoot region;
 ///      arch/instep = 95th-percentile dorsal height in a thin slice 62% of the way from heel
 ///      to toe (the heel end is the one under the ankle, else the taller half).
+///   6. Heel coverage: how wide the cluster is, near the floor, in the rear
+///      `heelZoneFraction` of the length. A heel the camera really saw is over half the ball
+///      width; a strip along one side of it is not, and a length ending on it is unreliable.
 enum FootMeasurementGeometry {
 
     // Tuned + validated against a parametric foot model (see the Python reference):
@@ -37,6 +40,19 @@ enum FootMeasurementGeometry {
     static let gridCellM: Double = 0.01
     static let tipCorrectionMm: Double = 26.0
     static let defaultMinPointCount = 80
+    /// Heel coverage is judged over this much of the length from the heel…
+    static let heelZoneFraction: Double = 0.20
+    /// …using points below this height (above is Achilles / leg)…
+    static let heelLowMm: Double = 40.0
+    /// …in steps this long; the widest step is the heel span.
+    static let heelBinMm: Double = 10.0
+    /// Heel span ÷ ball width below this means the heel was only partly seen.
+    static let heelMinWidthRatio: Double = 0.45
+
+    /// How much of the heel the camera saw. Anything but `.full`: the length is unreliable.
+    enum HeelCoverage: String {
+        case full, partial, none
+    }
 
     struct Result {
         let measurement: FootSideMeasurement
@@ -46,6 +62,11 @@ enum FootMeasurementGeometry {
         /// from heel points the camera actually saw — the length is then unreliable (short).
         /// Width is unaffected.
         let heelHidden: Bool
+        /// Widest 10 mm step of the heel zone, near the floor, in mm.
+        let heelSpanMm: Double
+        /// `.none` when `heelHidden`; `.partial` when only a strip of the heel was seen
+        /// (the length then reads short by an unknown amount, ~11 mm on a real sweep).
+        let heelCoverage: HeelCoverage
     }
 
     /// ARKit world: **Y** up (index 1); horizontal footprint spans X and Z.
@@ -221,7 +242,26 @@ enum FootMeasurementGeometry {
 
         guard lengthMm > 120, lengthMm < 400, ballWidthMm > 40, ballWidthMm < 200 else { return nil }
         let m = FootSideMeasurement(lengthMm: lengthMm, ballWidthMm: ballWidthMm, archHeightMm: instepMm)
-        return Result(measurement: m, isolatedPoints: band, heelHidden: heelHidden)
+
+        // Heel coverage: widest `heelBinMm` step, among low points, in the rear of the foot.
+        let zoneMm = heelZoneFraction * lengthMm - tipCorrectionMm / 2
+        var heelBins: [Int: [Double]] = [:]
+        for e in proj {
+            let d = (heelAtTmin ? (e.t - tmin) : (tmax - e.t)) * 1000.0
+            if d >= 0, d < zoneMm, e.h < heelLowMm {
+                heelBins[Int((d / heelBinMm).rounded(.down)), default: []].append(e.w)
+            }
+        }
+        var heelSpanMm = 0.0
+        for ws in heelBins.values where ws.count > 5 {
+            if let mn = ws.min(), let mx = ws.max() { heelSpanMm = max(heelSpanMm, (mx - mn) * 1000.0) }
+        }
+        let heelCoverage: HeelCoverage = heelHidden ? .none
+            : (heelSpanMm >= heelMinWidthRatio * ballWidthMm ? .full : .partial)
+        return Result(
+            measurement: m, isolatedPoints: band, heelHidden: heelHidden,
+            heelSpanMm: heelSpanMm, heelCoverage: heelCoverage
+        )
     }
 
     // MARK: - Sweep fusion

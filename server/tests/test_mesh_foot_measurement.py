@@ -16,7 +16,7 @@ from pathlib import Path
 
 import pytest
 
-from foot_geometry_reference import measure_foot
+from foot_geometry_reference import measure_foot_stages, measure_foot
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 REAL_SCAN = REPO_ROOT / "tests" / "fixtures" / "Scaniverse_2026_03_24_232742.obj"
@@ -97,6 +97,32 @@ def test_rotation_invariance_length_stable():
 
 
 # --- Rejection ----------------------------------------------------------------
+
+def _narrow_heel(pts, length_mm, strip_mm):
+    """Leave only a `strip_mm`-wide strip of the rear quarter of a yaw-0, up=1 foot — what a
+    sweep that never got behind the heel records. Floor points are kept."""
+    back = -length_mm / 2000.0 + 0.25 * length_mm / 1000.0
+    return [p for p in pts
+            if p[1] < 0.012 or p[0] >= back or abs(p[2]) <= strip_mm / 2000.0]
+
+
+def test_heel_coverage_full_on_a_whole_foot():
+    for up in (1, 2):
+        st = measure_foot_stages(make_foot(280, 100, 68, 30, up=up), up=up)
+        assert st.heel_coverage == "full"
+        assert st.heel_span_mm >= 0.45 * st.ball_width_mm
+
+
+def test_heel_coverage_partial_when_only_a_strip_of_heel_was_seen():
+    pts = _narrow_heel(make_foot(280, 100, 68, 0), 280, strip_mm=38)
+    st = measure_foot_stages(pts, up=1)
+    assert st.measurement is not None
+    # The strip still carries the length to the heel end, so nothing else warns about it.
+    assert abs(st.measurement.length_mm - 280) < 8
+    assert not st.heel_hidden
+    assert st.heel_coverage == "partial"
+    assert st.heel_span_mm < 0.45 * st.ball_width_mm
+
 
 def test_too_few_points_rejected():
     assert measure_foot([(0, 0, 0), (0.1, 0.05, 0.1)], up=1) is None
