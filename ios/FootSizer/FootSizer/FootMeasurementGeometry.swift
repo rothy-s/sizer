@@ -224,6 +224,14 @@ enum FootMeasurementGeometry {
         return Result(measurement: m, isolatedPoints: band, heelHidden: heelHidden)
     }
 
+    /// The floor under a cloud as `vertical = a·h0 + b·h1 + c`, where h0 and h1 are the two
+    /// horizontal axes in index order — the same plane `measure` cuts against.
+    static func floorPlane(points: [SIMD3<Float>], verticalAxis: Int) -> (a: Double, b: Double, c: Double) {
+        let horiz = [0, 1, 2].filter { $0 != verticalAxis }
+        let level = floorLevel(points.map { $0[verticalAxis] }.sorted())
+        return fitFloorPlane(points, up: verticalAxis, a0: horiz[0], a1: horiz[1], level: Double(level))
+    }
+
     // MARK: - Sweep fusion
 
     static let fuseVoxelM: Double = 0.005

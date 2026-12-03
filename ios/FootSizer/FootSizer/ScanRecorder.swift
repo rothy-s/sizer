@@ -37,6 +37,18 @@ struct ScanBundleMeta: Codable, Equatable {
         var attitudeQuat: [Float]?
     }
 
+    /// A camera photo kept for texturing the 3D mesh (`keyframe_NN.jpg`, sensor orientation,
+    /// not rotated). `intrinsics` is fx, fy, cx, cy divided by the image width/height, so it
+    /// holds for the downscaled JPEG too: u = fx·X/−Z + cx, v = fy·−Y/−Z + cy in camera space
+    /// (ARKit: x right, y up, z towards the viewer), with (0, 0) the image's top-left.
+    struct Keyframe: Codable, Equatable {
+        var index: Int
+        /// The fused depth frame taken at the same instant.
+        var frameIndex: Int
+        var cameraTransform: [Float]
+        var intrinsics: [Float]
+    }
+
     /// Filled in later (ruler / Brannock), never by the scanner.
     struct GroundTruth: Codable, Equatable {
         var lengthMm: Double?
@@ -76,6 +88,24 @@ struct ScanBundleMeta: Codable, Equatable {
     var notes: String?
     /// The engine saw toe → ankle only (leg in front of the heel); length is too short.
     var heelHidden: Bool?
+    /// `colors.u8` is present: one sRGB r,g,b triple per point of `points.f32`.
+    var hasColors: Bool?
+    var keyframes: [Keyframe]?
+}
+
+/// A bundle read back from disk (see `ScanRecorder.load`).
+struct RecordedScan {
+    var directory: URL
+    var meta: ScanBundleMeta
+    var points: [SIMD3<Float>]
+    /// Per point, or empty when the bundle has none.
+    var frameIndex: [UInt8]
+    /// Tight r,g,b bytes per point, or empty when the scan was recorded without colour.
+    var colors: [UInt8]
+
+    func keyframeURL(_ k: ScanBundleMeta.Keyframe) -> URL {
+        directory.appendingPathComponent(ScanRecorder.keyframeFileName(k.index))
+    }
 }
 
 /// Saves every capture — accepted or rejected — as a replayable bundle under
@@ -85,6 +115,8 @@ struct ScanBundleMeta: Codable, Equatable {
 ///   * `points.f32`      — little-endian float32 x,y,z triples: the exact engine input
 ///   * `frame_index.u8`  — per point, the fused frame it came from (255 = scene-mesh vertex)
 ///   * `photo.jpg`       — what the camera saw (optional)
+///   * `colors.u8`       — per point, sRGB r,g,b bytes (optional; `meta.hasColors`)
+///   * `keyframe_NN.jpg` — photos for texturing the 3D mesh (optional; `meta.keyframes`)
 ///
 /// `Documents` is exposed to the Files app / Finder (see Info.plist), so bundles can be
 /// pulled off the phone and replayed with `python -m scanlab.replay`.
@@ -144,6 +176,8 @@ enum ScanRecorder {
         points: [SIMD3<Float>],
         frameIndex: [UInt8],
         photoJPEG: Data?,
+        colors: [UInt8] = [],
+        keyframeJPEGs: [Data] = [],
         in root: URL = scansDirectory
     ) throws -> URL {
         let dir = root.appendingPathComponent(meta.id, isDirectory: true)
@@ -162,6 +196,12 @@ enum ScanRecorder {
         if let photoJPEG {
             try photoJPEG.write(to: dir.appendingPathComponent("photo.jpg"), options: .atomic)
         }
+        if meta.hasColors == true {
+            try Data(colors).write(to: dir.appendingPathComponent("colors.u8"), options: .atomic)
+        }
+        for (i, jpeg) in keyframeJPEGs.enumerated() {
+            try jpeg.write(to: dir.appendingPathComponent(keyframeFileName(i)), options: .atomic)
+        }
 
         // meta.json goes last: a bundle without it is an incomplete write and is ignored.
         let enc = JSONEncoder()
@@ -178,11 +218,16 @@ enum ScanRecorder {
         points: [SIMD3<Float>],
         frameIndex: [UInt8],
         photoJPEG: Data?,
+        colors: [UInt8] = [],
+        keyframeJPEGs: [Data] = [],
         completion: (() -> Void)? = nil
     ) {
         ioQueue.async {
             do {
-                let dir = try save(meta: meta, points: points, frameIndex: frameIndex, photoJPEG: photoJPEG)
+                let dir = try save(
+                    meta: meta, points: points, frameIndex: frameIndex, photoJPEG: photoJPEG,
+                    colors: colors, keyframeJPEGs: keyframeJPEGs
+                )
                 print("ScanRecorder: saved \(dir.lastPathComponent) (\(points.count) pts, \(meta.outcome))")
             } catch {
                 print("ScanRecorder: save failed — \(error)")
@@ -191,6 +236,67 @@ enum ScanRecorder {
                 DispatchQueue.main.async(execute: completion)
             }
         }
+    }
+
+    // MARK: - Reading
+
+    static func keyframeFileName(_ index: Int) -> String {
+        String(format: "keyframe_%02d.jpg", index)
+    }
+
+    enum LoadError: Error {
+        case malformed(String)
+    }
+
+    /// Just the metadata of a bundle, or `nil` when it cannot be read.
+    static func loadMeta(_ directory: URL) -> ScanBundleMeta? {
+        let dec = JSONDecoder()
+        dec.keyDecodingStrategy = .convertFromSnakeCase
+        guard let data = try? Data(contentsOf: directory.appendingPathComponent("meta.json")) else { return nil }
+        return try? dec.decode(ScanBundleMeta.self, from: data)
+    }
+
+    /// The newest measured bundle for one foot ("left" / "right").
+    static func latestMeasuredBundle(side: String, in root: URL = scansDirectory) -> URL? {
+        bundleDirectories(in: root).last { dir in
+            guard let meta = loadMeta(dir) else { return false }
+            return meta.side == side && meta.outcome == "measured"
+        }
+    }
+
+    /// Reads a bundle back. Colours and the frame index are dropped (left empty) when they
+    /// do not line up with the points, so callers can rely on the counts.
+    static func load(_ directory: URL) throws -> RecordedScan {
+        let dec = JSONDecoder()
+        dec.keyDecodingStrategy = .convertFromSnakeCase
+        let meta = try dec.decode(
+            ScanBundleMeta.self, from: Data(contentsOf: directory.appendingPathComponent("meta.json"))
+        )
+        let raw = try Data(contentsOf: directory.appendingPathComponent("points.f32"))
+        guard raw.count % 12 == 0 else {
+            throw LoadError.malformed("points.f32 is \(raw.count) bytes, not a multiple of 12")
+        }
+        let n = raw.count / 12
+        var points = [SIMD3<Float>](repeating: .zero, count: n)
+        raw.withUnsafeBytes { buf in
+            for i in 0..<n {
+                points[i] = SIMD3<Float>(
+                    buf.loadUnaligned(fromByteOffset: i * 12, as: Float.self),
+                    buf.loadUnaligned(fromByteOffset: i * 12 + 4, as: Float.self),
+                    buf.loadUnaligned(fromByteOffset: i * 12 + 8, as: Float.self)
+                )
+            }
+        }
+        var frameIndex = (try? Data(contentsOf: directory.appendingPathComponent("frame_index.u8")))
+            .map { [UInt8]($0) } ?? []
+        if frameIndex.count != n { frameIndex = [] }
+        var colors: [UInt8] = []
+        if meta.hasColors == true,
+           let data = try? Data(contentsOf: directory.appendingPathComponent("colors.u8")),
+           data.count == n * 3 {
+            colors = [UInt8](data)
+        }
+        return RecordedScan(directory: directory, meta: meta, points: points, frameIndex: frameIndex, colors: colors)
     }
 
     // MARK: - Listing / housekeeping

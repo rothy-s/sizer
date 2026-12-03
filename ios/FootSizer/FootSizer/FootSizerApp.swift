@@ -14,6 +14,16 @@ struct FootSizerApp: App {
                         right: FootSideMeasurement(lengthMm: 292, ballWidthMm: 101, archHeightMm: 78)
                     )
                 }
+            } else if UserDefaults.standard.bool(forKey: "previewScan3D") {
+                // Launch with `-previewScan3D 1` to open the newest recorded scan in 3D
+                // (or the list of recordings when there is none).
+                NavigationStack {
+                    if let newest = ScanRecorder.bundleDirectories().last {
+                        Scan3DCompareView(directory: newest)
+                    } else {
+                        RecordedScansView()
+                    }
+                }
             } else {
                 ContentView()
             }

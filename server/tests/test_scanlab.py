@@ -169,3 +169,18 @@ def test_reads_raw_frame_bundle_and_fuses_it(tmp_path):
     b = read_bundle(d)
     assert len(b.raw_points) == len(points)
     assert len(b.points) == len(surface)
+
+
+def test_reads_per_point_colours(tmp_path):
+    pts = [(1.0, 2.0, 3.0), (-0.5, 0.0, 0.25)]
+    path = write_bundle(tmp_path, {"id": "scan-colour"}, pts, frame_index=bytes([0, 0]),
+                        colors=bytes([255, 0, 10, 20, 30, 40]))
+    bundle = read_bundle(path)
+    assert bundle.meta["has_colors"] is True
+    assert bundle.colors == bytes([255, 0, 10, 20, 30, 40])
+    # Bundles recorded before colour capture simply have none.
+    assert read_bundle(write_bundle(tmp_path, {"id": "scan-plain"}, pts)).colors == b""
+    # A colour file that does not match the points is a corrupt bundle.
+    (path / "colors.u8").write_bytes(b"\x01\x02\x03")
+    with pytest.raises(ValueError):
+        read_bundle(path)

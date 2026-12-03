@@ -104,5 +104,38 @@ showing each pipeline stage to scale (raw cloud → floor/leg cut → chosen clu
 aligned shape that gets measured → frame fusion). Each page also checks that the Python
 reference reproduces the number the Swift engine reported on-device.
 
+LiDAR sweeps also record the camera colour of every depth sample (`colors.u8`) and up to
+12 photos taken as the view of the foot turns (`keyframe_NN.jpg`, with their camera poses
+and lens in `meta.json`). Those feed the 3D views below.
+
 The format is defined in `ios/FootSizer/FootSizer/ScanRecorder.swift` and mirrored by
 `server/scanlab/bundle.py`; both test suites pin the same literal bytes.
+
+## Seeing a scan in 3D
+
+**View scans in 3D** on the main screen (and **View left/right scan in 3D** after a scan)
+rebuilds a recording as models you can orbit:
+
+- **Foot** (the default) — the foot alone as a smooth, uncoloured solid: no floor, no
+  surroundings. The fused volume is masked to the locked-on footprint plus the leg's
+  cross-section, cut flat 5 mm above the floor and 10 cm up the ankle, filled wherever no
+  camera ray proved the space empty, then blurred and meshed. Scans that never locked on
+  to a foot have no foot model.
+- **Raw points** — the depth samples, one per 2 mm voxel that two frames agree on, each
+  in the colour the camera saw.
+- **Raw mesh** — the samples fused into a signed-distance volume
+  (`ScanReconstruction.swift`), a surface extracted from it, and each triangle painted from
+  the keyframe photo that sees it most square-on. Triangles no photo sees fall back to the
+  per-sample colour.
+
+All are built on the device from the recorded bundle; nothing is uploaded. Frames are
+re-aligned to each other first, because ARKit poses drift over a sweep.
+
+Limits: the raw views hold only what the camera saw (no sole; no heel if the leg hid it), and
+the foot model fills those parts in as a guess, so it is for looking at, not measuring. LiDAR depth
+is 256×192 and soft at edges, so the shape is smooth — toes are in the photo, not in the
+geometry. Recordings made before colour capture are painted from their single end-of-scan
+photo with an assumed lens, so only one side is covered. TrueDepth scans have no colour.
+
+Launch with `-previewScan3D 1` to open the newest recording's 3D view directly. Rebuilding
+takes well under a second in a Release build and tens of seconds in Debug.

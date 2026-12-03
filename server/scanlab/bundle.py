@@ -4,6 +4,8 @@
     <bundle>/points.f32       little-endian float32 x,y,z triples, meters
     <bundle>/frame_index.u8   per point: frame it came from (255 = scene-mesh vertex)
     <bundle>/photo.jpg        optional camera photo
+    <bundle>/colors.u8        optional, per point: sRGB r,g,b bytes (meta `has_colors`)
+    <bundle>/keyframe_NN.jpg  optional photos for texturing the 3D mesh (meta `keyframes`)
 
 Schema 1: `points.f32` is the engine input (already fused on the device).
 Schema 2: `points.f32` holds the raw per-frame depth samples of a sweep; the engine input
@@ -32,6 +34,7 @@ class ScanBundle:
     points: list            # [(x, y, z)] in meters — the engine input
     frame_index: bytes      # per recorded point, or empty when not recorded
     raw_points: list | None = None   # schema 2: per-frame samples before fusion
+    colors: bytes = b""     # r,g,b per recorded point (per raw point in schema 2), or empty
 
     @property
     def id(self) -> str:
@@ -80,14 +83,21 @@ def read_bundle(path) -> ScanBundle:
     frame_index = fi_path.read_bytes() if fi_path.exists() else b""
     if frame_index and len(frame_index) != len(points):
         raise ValueError(f"{path.name}: frame_index.u8 has {len(frame_index)} entries for {len(points)} points")
+    colors = b""
+    if meta.get("has_colors"):
+        co_path = path / "colors.u8"
+        colors = co_path.read_bytes() if co_path.exists() else b""
+        if len(colors) != 3 * len(points):
+            raise ValueError(f"{path.name}: colors.u8 has {len(colors)} bytes for {len(points)} points")
     if version == RAW_FRAMES_SCHEMA_VERSION:
         from foot_geometry_reference import fuse_frames
         fused = fuse_frames(points, frame_index)
-        return ScanBundle(path=path, meta=meta, points=fused, frame_index=frame_index, raw_points=points)
-    return ScanBundle(path=path, meta=meta, points=points, frame_index=frame_index)
+        return ScanBundle(path=path, meta=meta, points=fused, frame_index=frame_index, raw_points=points, colors=colors)
+    return ScanBundle(path=path, meta=meta, points=points, frame_index=frame_index, colors=colors)
 
 
-def write_bundle(root, meta: dict, points, frame_index: bytes = b"", photo: bytes | None = None) -> Path:
+def write_bundle(root, meta: dict, points, frame_index: bytes = b"", photo: bytes | None = None,
+                 colors: bytes = b"") -> Path:
     """Write a bundle under `root/<meta['id']>/` (used for fixtures and synthetic scans)."""
     meta = dict(meta)
     meta.setdefault("schema_version", SCHEMA_VERSION)
@@ -103,6 +113,9 @@ def write_bundle(root, meta: dict, points, frame_index: bytes = b"", photo: byte
     (path / "frame_index.u8").write_bytes(bytes(frame_index))
     if photo is not None:
         (path / "photo.jpg").write_bytes(photo)
+    if colors:
+        meta["has_colors"] = True
+        (path / "colors.u8").write_bytes(bytes(colors))
     (path / "meta.json").write_text(json.dumps(meta, indent=2, sort_keys=True))
     return path
 
