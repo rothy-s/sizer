@@ -19,7 +19,7 @@ struct ScanBundleMeta: Codable, Equatable {
         /// The constants the on-device engine ran with for this capture.
         static var current: Algorithm {
             Algorithm(
-                version: "2",
+                version: "3",
                 floorBandMm: FootMeasurementGeometry.floorBandMm,
                 legCapMm: FootMeasurementGeometry.legCapMm,
                 tipCorrectionMm: FootMeasurementGeometry.tipCorrectionMm
@@ -76,6 +76,10 @@ struct ScanBundleMeta: Codable, Equatable {
     var notes: String?
     /// The engine saw toe → ankle only (leg in front of the heel); length is too short.
     var heelHidden: Bool?
+    /// "full" / "partial" / "none" (algorithm 3+). Anything but "full": length is unreliable.
+    var heelCoverage: String?
+    /// Widest 10 mm step of the heel zone near the floor, mm — what `heelCoverage` is judged on.
+    var heelSpanMm: Double?
 }
 
 /// Saves every capture — accepted or rejected — as a replayable bundle under

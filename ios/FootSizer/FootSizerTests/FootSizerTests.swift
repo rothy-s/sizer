@@ -103,6 +103,28 @@ final class FootMeasurementGeometryTests: XCTestCase {
         XCTAssertEqual(m.ballWidthMm, 100, accuracy: 7)
     }
 
+    func testHeelCoverageFullOnAWholeFoot() throws {
+        for up in [1, 2] {
+            let pts = makeFoot(lengthMm: 280, ballWidthMm: 100, instepMm: 68, yawDeg: 30, up: up)
+            let r = try XCTUnwrap(FootMeasurementGeometry.measure(points: pts, verticalAxis: up))
+            XCTAssertEqual(r.heelCoverage, .full)
+            XCTAssertGreaterThanOrEqual(r.heelSpanMm, 0.45 * r.measurement.ballWidthMm)
+        }
+    }
+
+    /// A sweep that never got behind the heel records only a strip of it. The strip still
+    /// carries the length to the heel end, so `heelHidden` stays false — coverage must warn.
+    func testHeelCoveragePartialWhenOnlyAStripOfHeelWasSeen() throws {
+        let back: Float = -0.140 + 0.25 * 0.280
+        let pts = makeFoot(lengthMm: 280, ballWidthMm: 100, instepMm: 68, yawDeg: 0, up: 1)
+            .filter { $0.y < 0.012 || $0.x >= back || abs($0.z) <= 0.019 }
+        let r = try XCTUnwrap(FootMeasurementGeometry.measure(points: pts, verticalAxis: 1))
+        XCTAssertEqual(r.measurement.lengthMm, 280, accuracy: 8)
+        XCTAssertFalse(r.heelHidden)
+        XCTAssertEqual(r.heelCoverage, .partial)
+        XCTAssertLessThan(r.heelSpanMm, 0.45 * r.measurement.ballWidthMm)
+    }
+
     func testTooFewPointsRejected() {
         let pts: [SIMD3<Float>] = [SIMD3<Float>(0, 0, 0), SIMD3<Float>(0.1, 0.05, 0.1)]
         XCTAssertNil(FootMeasurementGeometry.mondoBallFromXZPoints(pts))

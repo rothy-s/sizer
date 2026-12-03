@@ -78,6 +78,14 @@ def _checks(bundle: ScanBundle, st: FootStages, floor_band_mm: float) -> list[st
     if st.heel_hidden:
         out.append("The heel was not seen: its end of the length is estimated from the ankle "
                    "and is unreliable (short). Width is unaffected.")
+    elif st.heel_coverage == "partial":
+        out.append(f"The heel was only partly seen: its widest low step is {st.heel_span_mm:.0f} mm "
+                   f"against a {st.ball_width_mm:.0f} mm ball, so the length is unreliable "
+                   "(a real sweep like this read 11 mm short). Width is unaffected.")
+    recorded = meta.get("heel_coverage")
+    if recorded and st.heel_coverage and recorded != st.heel_coverage:
+        out.append(f"The app recorded heel coverage '{recorded}' but the reference says "
+                   f"'{st.heel_coverage}' — the Swift and Python engines disagree.")
     if st.length_mm and st.ball_width_mm:
         aspect = st.length_mm / st.ball_width_mm
         if not 2.1 <= aspect <= 3.1:
