@@ -19,6 +19,8 @@ struct ContentView: View {
     @State private var recommendations: [ShoeRecommendation] = []
     @State private var recordedScanCount = 0
     @State private var confirmDeleteScans = false
+    @State private var latestLeftScan: URL?
+    @State private var latestRightScan: URL?
 
     var body: some View {
         NavigationStack {
@@ -49,6 +51,11 @@ struct ContentView: View {
                             .foregroundStyle(.secondary)
                     }
                     Button("Scan with LiDAR") { showLeftScan = true }
+                    if let dir = latestLeftScan {
+                        NavigationLink("View left scan in 3D") {
+                            Scan3DCompareView(directory: dir, title: "Left foot")
+                        }
+                    }
                     if FootScanCapabilities.supportsTrueDepthDepthDelivery {
                         Button("Scan with TrueDepth (front)") { showLeftTrueDepth = true }
                     }
@@ -71,6 +78,11 @@ struct ContentView: View {
                             .foregroundStyle(.secondary)
                     }
                     Button("Scan with LiDAR") { showRightScan = true }
+                    if let dir = latestRightScan {
+                        NavigationLink("View right scan in 3D") {
+                            Scan3DCompareView(directory: dir, title: "Right foot")
+                        }
+                    }
                     if FootScanCapabilities.supportsTrueDepthDepthDelivery {
                         Button("Scan with TrueDepth (front)") { showRightTrueDepth = true }
                     }
@@ -112,6 +124,9 @@ struct ContentView: View {
                 Section {
                     LabeledContent("Recorded scans", value: "\(recordedScanCount)")
                     if recordedScanCount > 0 {
+                        NavigationLink("View scans in 3D") {
+                            RecordedScansView()
+                        }
                         ShareLink("Export all scans", item: ScanRecorder.scansDirectory)
                         Button("Delete all recorded scans", role: .destructive) {
                             confirmDeleteScans = true
@@ -216,6 +231,8 @@ struct ContentView: View {
 
     private func refreshRecordedScanCount() {
         recordedScanCount = ScanRecorder.bundleDirectories().count
+        latestLeftScan = ScanRecorder.latestMeasuredBundle(side: "left")
+        latestRightScan = ScanRecorder.latestMeasuredBundle(side: "right")
     }
 
     private var canSubmit: Bool {

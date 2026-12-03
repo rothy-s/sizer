@@ -19,6 +19,9 @@
 		A10000000000000000000010 /* FootSizerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000011 /* FootSizerTests.swift */; };
 		A10000000000000000000011 /* FootDepthSampling.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000012 /* FootDepthSampling.swift */; };
 		A10000000000000000000012 /* FootMeasurementGeometry.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000013 /* FootMeasurementGeometry.swift */; };
+		A10000000000000000000021 /* ScanReconstruction.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000021 /* ScanReconstruction.swift */; };
+		A10000000000000000000022 /* ScanSceneBuilder.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000022 /* ScanSceneBuilder.swift */; };
+		A10000000000000000000023 /* Scan3DView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000023 /* Scan3DView.swift */; };
 		A10000000000000000000020 /* ScanRecorder.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000020 /* ScanRecorder.swift */; };
 		A10000000000000000000014 /* SizeConversion.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000015 /* SizeConversion.swift */; };
 		A10000000000000000000015 /* FootResultsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10000000000000000000016 /* FootResultsView.swift */; };
@@ -39,6 +42,9 @@
 		B10000000000000000000011 /* FootSizerTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FootSizerTests.swift; sourceTree = "<group>"; };
 		B10000000000000000000012 /* FootDepthSampling.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FootDepthSampling.swift; sourceTree = "<group>"; };
 		B10000000000000000000013 /* FootMeasurementGeometry.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FootMeasurementGeometry.swift; sourceTree = "<group>"; };
+		B10000000000000000000021 /* ScanReconstruction.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ScanReconstruction.swift; sourceTree = "<group>"; };
+		B10000000000000000000022 /* ScanSceneBuilder.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ScanSceneBuilder.swift; sourceTree = "<group>"; };
+		B10000000000000000000023 /* Scan3DView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Scan3DView.swift; sourceTree = "<group>"; };
 		B10000000000000000000020 /* ScanRecorder.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ScanRecorder.swift; sourceTree = "<group>"; };
 		B10000000000000000000015 /* SizeConversion.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SizeConversion.swift; sourceTree = "<group>"; };
 		B10000000000000000000016 /* FootResultsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FootResultsView.swift; sourceTree = "<group>"; };
@@ -109,6 +115,9 @@
 				B10000000000000000000012 /* FootDepthSampling.swift */,
 				B10000000000000000000013 /* FootMeasurementGeometry.swift */,
 				B10000000000000000000020 /* ScanRecorder.swift */,
+				B10000000000000000000023 /* Scan3DView.swift */,
+				B10000000000000000000022 /* ScanSceneBuilder.swift */,
+				B10000000000000000000021 /* ScanReconstruction.swift */,
 				B10000000000000000000015 /* SizeConversion.swift */,
 				B10000000000000000000016 /* FootResultsView.swift */,
 				B10000000000000000000014 /* TrueDepthFootScannerView.swift */,
@@ -231,6 +240,9 @@
 				A10000000000000000000011 /* FootDepthSampling.swift in Sources */,
 				A10000000000000000000012 /* FootMeasurementGeometry.swift in Sources */,
 				A10000000000000000000020 /* ScanRecorder.swift in Sources */,
+				A10000000000000000000023 /* Scan3DView.swift in Sources */,
+				A10000000000000000000022 /* ScanSceneBuilder.swift in Sources */,
+				A10000000000000000000021 /* ScanReconstruction.swift in Sources */,
 				A10000000000000000000014 /* SizeConversion.swift in Sources */,
 				A10000000000000000000015 /* FootResultsView.swift in Sources */,
 				A10000000000000000000013 /* TrueDepthFootScannerView.swift in Sources */,

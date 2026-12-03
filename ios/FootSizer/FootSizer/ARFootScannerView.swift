@@ -19,6 +19,8 @@ final class FootScanARViewController: UIViewController, ARSessionDelegate {
     private var statusLabel: UILabel!
     private var trackingWarningLabel: UILabel!
     private var captureButton: UIButton!
+    private var coverageRing: SweepCoverageRing!
+    private var lastLivePointsTime: TimeInterval = 0
     private var debugTextView: UITextView!
 
     private var lastDebugTextUpdate: TimeInterval = 0
@@ -37,18 +39,42 @@ final class FootScanARViewController: UIViewController, ARSessionDelegate {
     private var sweepFinishRequested = false
     private var sweepStartTime: TimeInterval = 0
     private var lastSweepSampleTime: TimeInterval = 0
-    private let sweepDuration: TimeInterval = 10
+    /// The sweep runs until the user taps Finish; this is only a backstop for a phone left
+    /// scanning. There is no countdown, so going all the way round is not a race.
+    private let sweepDuration: TimeInterval = 120
     private let sweepSampleInterval: TimeInterval = 0.2
+    /// A frame is fused only once the phone has moved or turned this much since the last
+    /// one, so holding still (or going slowly) does not use up the scan's budget.
+    private let sweepMinMoveM: Float = 0.03
+    private let sweepMinTurnDeg: Float = 5
+    private var lastSweepCameraTransform: simd_float4x4?
+    /// LiDAR depth is unreliable closer than this (the floor lands at a different height
+    /// from frame to frame, and slabs of it end up in the foot), so nearer frames are skipped.
+    static let minScanDistanceM: Float = 0.25
+    static let maxScanDistanceM: Float = 0.8
+    /// Which of 8 compass sectors around the foot the phone has scanned from (bit per sector).
+    private var sweepSectors: UInt8 = 0
     /// `frame_index.u8` is one byte and 255 marks mesh vertices.
-    private let maxSweepFrames = 200
+    private let maxSweepFrames = 150
     private var scanCenter: SIMD3<Float> = .zero
     private var scanAccumPoints: [SIMD3<Float>] = []
     /// Parallel to `scanAccumPoints`: which fused frame each point came from (recorded bundles).
     private var scanAccumFrame: [UInt8] = []
     private var scanFrames: [ScanBundleMeta.Frame] = []
+    /// Parallel to `scanAccumPoints`: sRGB r,g,b per point, for the 3D views.
+    private var scanAccumColors: [UInt8] = []
+    /// False once any fused frame had no readable camera image.
+    private var scanColorsValid = true
+    /// Photos kept for texturing the 3D mesh: one each time the view of the foot has turned
+    /// by `keyframeMinAngleDeg`.
+    private var scanKeyframes: [ScanBundleMeta.Keyframe] = []
+    private var scanKeyframeJPEGs: [Data] = []
+    private var scanKeyframeDirections: [SIMD3<Float>] = []
+    private let maxKeyframes = 12
+    private let keyframeMinAngleDeg: Float = 25
     private let scanRadiusMeters: Float = 0.22
     /// Raw samples across the whole sweep (fused down by consensus before measuring).
-    private let maxScanPoints = 300_000
+    private let maxScanPoints = 900_000
     private var footPointCloudAnchor: AnchorEntity?
     private static let startTitle = "Start scan"
 
@@ -135,6 +161,17 @@ final class FootScanARViewController: UIViewController, ARSessionDelegate {
             trackingWarningLabel.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor, constant: 12),
             trackingWarningLabel.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor, constant: -12),
             trackingWarningLabel.topAnchor.constraint(equalTo: statusLabel.bottomAnchor, constant: 10),
+        ])
+
+        coverageRing = SweepCoverageRing()
+        coverageRing.translatesAutoresizingMaskIntoConstraints = false
+        coverageRing.isHidden = true
+        view.addSubview(coverageRing)
+        NSLayoutConstraint.activate([
+            coverageRing.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+            coverageRing.topAnchor.constraint(equalTo: trackingWarningLabel.bottomAnchor, constant: 10),
+            coverageRing.widthAnchor.constraint(equalToConstant: 96),
+            coverageRing.heightAnchor.constraint(equalToConstant: 96),
         ])
 
         captureButton = UIButton(type: .system)
@@ -226,6 +263,12 @@ final class FootScanARViewController: UIViewController, ARSessionDelegate {
         sweepFinishRequested = false
         sweepStartTime = 0
         lastSweepSampleTime = 0
+        lastSweepCameraTransform = nil
+        sweepSectors = 0
+        lastLivePointsTime = 0
+        coverageRing.setPaused(false)
+        coverageRing.update(seen: 0, current: nil)
+        coverageRing.isHidden = false
         lastDepthSampleCount = 0
         removeFootPointCloud()
         captureButton.setTitle("Finish scan", for: .normal)
@@ -234,7 +277,7 @@ final class FootScanARViewController: UIViewController, ARSessionDelegate {
             e.isEnabled = false
         }
         statusLabel.textColor = .white
-        statusLabel.text = "Move the phone slowly around the foot — go low and round to the heel."
+        statusLabel.text = "Hold the phone about 40 cm from the foot and move slowly around it — low and round to the heel. Take your time, then tap Finish scan."
     }
 
     /// World point under a screen point from ARKit's raycast (LiDAR depth backed), nearest first.
@@ -252,21 +295,106 @@ final class FootScanARViewController: UIViewController, ARSessionDelegate {
         statusLabel.text = message
     }
 
+    /// True once the camera has travelled or turned enough since `last` to add a new view.
+    static func hasMoved(from last: simd_float4x4?, to now: simd_float4x4, minMoveM: Float, minTurnDeg: Float) -> Bool {
+        guard let last else { return true }
+        let a = last.columns.3, b = now.columns.3
+        if simd_distance(SIMD3<Float>(a.x, a.y, a.z), SIMD3<Float>(b.x, b.y, b.z)) >= minMoveM { return true }
+        let fa = last.columns.2, fb = now.columns.2
+        let cosTurn = simd_dot(SIMD3<Float>(fa.x, fa.y, fa.z), SIMD3<Float>(fb.x, fb.y, fb.z))
+        return cosTurn <= cos(minTurnDeg * .pi / 180)
+    }
+
+    /// What to tell the user when the phone is outside LiDAR's working range, else `nil`.
+    static func rangeAdvice(distanceM: Float) -> String? {
+        if distanceM < minScanDistanceM {
+            return "Too close — pull the phone back to about 40 cm from the foot. Scanning is paused."
+        }
+        if distanceM > maxScanDistanceM {
+            return "Too far — bring the phone to about 40 cm from the foot. Scanning is paused."
+        }
+        return nil
+    }
+
+    /// A thinned set of the samples that stand above the floor (ARKit world Y is up), for
+    /// the live preview: the foot and ankle, not the floor around them.
+    static func pointsAboveFloor(_ points: [SIMD3<Float>], limit: Int) -> [SIMD3<Float>] {
+        guard !points.isEmpty else { return [] }
+        let bin: Float = 0.004
+        var histogram: [Int: Int] = [:]
+        for i in Swift.stride(from: 0, to: points.count, by: max(1, points.count / 20_000)) {
+            histogram[Int((points[i].y / bin).rounded(.down)), default: 0] += 1
+        }
+        // The floor is the most-sampled height in the lower part of the scan.
+        let lowest = histogram.keys.min() ?? 0
+        let floorBin = histogram.filter { $0.key <= lowest + 15 }.max { $0.value < $1.value }?.key ?? lowest
+        let floorY = (Float(floorBin) + 0.5) * bin
+        var out: [SIMD3<Float>] = []
+        out.reserveCapacity(limit)
+        var kept = 0
+        for p in points where p.y > floorY + 0.014 && p.y < floorY + 0.14 { kept += 1 }
+        let step = max(1, kept / max(1, limit))
+        var n = 0
+        for p in points where p.y > floorY + 0.014 && p.y < floorY + 0.14 {
+            if n % step == 0 { out.append(p) }
+            n += 1
+        }
+        return out
+    }
+
+    /// Compass sector (0..<8) of a camera standing `dx`,`dz` from the foot.
+    static func sector(dx: Float, dz: Float) -> Int {
+        var angle = atan2(dz, dx)
+        if angle < 0 { angle += 2 * .pi }
+        return min(7, Int(angle / (.pi / 4)))
+    }
+
     /// Appends one frame's raw samples (no de-duplication: fusion happens at the end, and
     /// the raw frames are what gets recorded). Returns how many were added.
     @discardableResult
-    private func appendScanPoints(_ pts: [SIMD3<Float>], frameIndex: UInt8) -> Int {
+    private func appendScanPoints(_ samples: FootDepthSampling.Samples, frameIndex: UInt8) -> Int {
         let room = max(0, maxScanPoints - scanAccumPoints.count)
-        let take = pts.prefix(room)
+        let take = samples.points.prefix(room)
         scanAccumPoints.append(contentsOf: take)
         scanAccumFrame.append(contentsOf: repeatElement(frameIndex, count: take.count))
+        scanAccumColors.append(contentsOf: samples.colors.prefix(take.count * 3))
+        if !samples.hasColor, !take.isEmpty { scanColorsValid = false }
         return take.count
+    }
+
+    /// Keeps this frame's photo when it shows the foot from a direction not covered yet.
+    private func addKeyframeIfNovel(frame: ARFrame, frameIndex: Int) {
+        guard scanKeyframes.count < maxKeyframes else { return }
+        let t = frame.camera.transform.columns.3
+        let offset = SIMD3<Float>(t.x, t.y, t.z) - scanCenter
+        guard simd_length(offset) > 0.01 else { return }
+        let direction = simd_normalize(offset)
+        let minCos = cos(keyframeMinAngleDeg * .pi / 180)
+        if scanKeyframeDirections.contains(where: { simd_dot($0, direction) > minCos }) { return }
+        guard let jpeg = ScanRecorder.jpegData(from: frame.capturedImage, orientation: .up) else { return }
+        let k = frame.camera.intrinsics
+        let size = frame.camera.imageResolution
+        let w = Float(size.width), h = Float(size.height)
+        guard w > 0, h > 0 else { return }
+        scanKeyframes.append(ScanBundleMeta.Keyframe(
+            index: scanKeyframes.count,
+            frameIndex: frameIndex,
+            cameraTransform: ScanRecorder.flatten(frame.camera.transform),
+            intrinsics: [k.columns.0.x / w, k.columns.1.y / h, k.columns.2.x / w, k.columns.2.y / h]
+        ))
+        scanKeyframeJPEGs.append(jpeg)
+        scanKeyframeDirections.append(direction)
     }
 
     private func resetScanAccumulation() {
         scanAccumPoints.removeAll(keepingCapacity: false)
         scanAccumFrame.removeAll(keepingCapacity: false)
         scanFrames.removeAll(keepingCapacity: false)
+        scanAccumColors.removeAll(keepingCapacity: false)
+        scanColorsValid = true
+        scanKeyframes.removeAll(keepingCapacity: false)
+        scanKeyframeJPEGs.removeAll(keepingCapacity: false)
+        scanKeyframeDirections.removeAll(keepingCapacity: false)
     }
 
     /// Saves the fused cloud exactly as the engine saw it (accepted or rejected) so the
@@ -304,11 +432,16 @@ final class FootScanARViewController: UIViewController, ARSessionDelegate {
         meta.heelHidden = result?.heelHidden
         // Schema 2: points.f32 holds the raw per-frame samples; the engine input is their fusion.
         meta.schemaVersion = 2
+        let colors = scanColorsValid && scanAccumColors.count == scanAccumPoints.count * 3 ? scanAccumColors : []
+        meta.hasColors = colors.isEmpty ? nil : true
+        meta.keyframes = scanKeyframes.isEmpty ? nil : scanKeyframes
         ScanRecorder.saveInBackground(
             meta: meta,
             points: scanAccumPoints,
             frameIndex: scanAccumFrame,
             photoJPEG: photo,
+            colors: colors,
+            keyframeJPEGs: scanKeyframeJPEGs,
             completion: onScanRecorded
         )
         resetScanAccumulation()
@@ -348,6 +481,8 @@ final class FootScanARViewController: UIViewController, ARSessionDelegate {
 
     private func finishFootScan(frame: ARFrame) {
         sweepActive = false
+        coverageRing.isHidden = true
+        removeFootPointCloud()
         sweepFinishRequested = false
         captureButton.setTitle(Self.startTitle, for: .normal)
 
@@ -390,6 +525,18 @@ final class FootScanARViewController: UIViewController, ARSessionDelegate {
         // Show ONLY the locked-on foot cluster (green) — visual confirmation of the lock.
         showFootPointCloud(points: result.isolatedPoints, cameraTransform: frame.camera.transform)
         let m = result.measurement
+        // A foot's ball is roughly 35–42% of its length. Much wider means floor or a
+        // neighbouring object was swept into the lock-on, so the numbers are not a foot's.
+        if m.ballWidthMm > 0.5 * m.lengthMm || m.lengthMm > 360 {
+            removeFootPointCloud()
+            recordScanAndReset(frame: frame, seed: seed, result: result, rejectReason: "implausible_shape")
+            restoreDebugMeshes()
+            showProblem(String(
+                format: "That picked up more than the foot (%.0f × %.0f mm). Scan again from about 40 cm away, with nothing else near the foot.",
+                m.lengthMm, m.ballWidthMm
+            ))
+            return
+        }
         if result.heelHidden {
             // The length would be a guess (and short). Keep the scanner open for another sweep
             // rather than hand a wrong length to the results.
@@ -542,9 +689,23 @@ final class FootScanARViewController: UIViewController, ARSessionDelegate {
             if case .normal = frame.camera.trackingState { trackingOK = true } else { trackingOK = false }
 
             // Fuse only well-tracked frames: a frame placed with a bad pose smears the cloud.
-            if trackingOK, now - lastSweepSampleTime >= sweepSampleInterval, scanFrames.count < maxSweepFrames {
+            let camT = frame.camera.transform.columns.3
+            let range = Self.rangeAdvice(distanceM: simd_distance(SIMD3<Float>(camT.x, camT.y, camT.z), scanCenter))
+            if let advice = range {
+                statusLabel.textColor = .systemYellow
+                statusLabel.text = advice
+            } else if statusLabel.textColor == .systemYellow {
+                statusLabel.textColor = .white
+                statusLabel.text = "Good distance. Keep going round slowly, low behind the heel."
+            }
+            coverageRing.setPaused(range != nil)
+
+            if trackingOK, range == nil, now - lastSweepSampleTime >= sweepSampleInterval, scanFrames.count < maxSweepFrames,
+               Self.hasMoved(from: lastSweepCameraTransform, to: frame.camera.transform,
+                             minMoveM: sweepMinMoveM, minTurnDeg: sweepMinTurnDeg) {
                 lastSweepSampleTime = now
-                let depthPts = FootDepthSampling.worldPointsNear(
+                lastSweepCameraTransform = frame.camera.transform
+                let depthPts = FootDepthSampling.worldSamplesNear(
                     frame: frame,
                     centerWorld: scanCenter,
                     radiusMeters: scanRadiusMeters,
@@ -555,14 +716,41 @@ final class FootScanARViewController: UIViewController, ARSessionDelegate {
                 )
                 let frameIndex = scanFrames.count
                 let added = appendScanPoints(depthPts, frameIndex: UInt8(frameIndex))
+                if added > 0 { addKeyframeIfNovel(frame: frame, frameIndex: frameIndex) }
                 scanFrames.append(ScanBundleMeta.Frame(
                     index: frameIndex,
                     pointCount: added,
                     cameraTransform: ScanRecorder.flatten(frame.camera.transform),
                     attitudeQuat: nil
                 ))
-                let left = max(0, Int((sweepDuration - elapsed).rounded(.up)))
-                statusLabel.text = "Move slowly around the foot — go low and round to the heel. \(left) s · \(scanAccumPoints.count) pts"
+                if added > 0 {
+                    let t = frame.camera.transform.columns.3
+                    sweepSectors |= 1 << UInt8(Self.sector(dx: t.x - scanCenter.x, dz: t.z - scanCenter.z))
+                }
+                let seen = sweepSectors.nonzeroBitCount
+                let used = max(
+                    Double(scanFrames.count) / Double(maxSweepFrames),
+                    Double(scanAccumPoints.count) / Double(maxScanPoints)
+                )
+                let room = used > 0.8 ? " Nearly full — finish soon." : ""
+                statusLabel.text = seen >= 8
+                    ? "All 8 sides seen ✓ Tap Finish scan.\(room)"
+                    : "\(seen) of 8 sides seen. Keep going round slowly, low behind the heel. Tap Finish scan when done.\(room)"
+            }
+
+            // Live feedback: where the phone is on the ring, and the surface captured so far
+            // painted green in place, so gaps are visible while there is still time to fill them.
+            let camPos = frame.camera.transform.columns.3
+            coverageRing.update(
+                seen: sweepSectors,
+                current: Self.sector(dx: camPos.x - scanCenter.x, dz: camPos.z - scanCenter.z)
+            )
+            if now - lastLivePointsTime >= 1, !scanAccumPoints.isEmpty {
+                lastLivePointsTime = now
+                showFootPointCloud(
+                    points: Self.pointsAboveFloor(scanAccumPoints, limit: 12_000),
+                    cameraTransform: frame.camera.transform
+                )
             }
 
             if sweepFinishRequested || elapsed >= sweepDuration
@@ -744,4 +932,76 @@ struct ARFootScannerSheet: UIViewControllerRepresentable {
     }
 
     func updateUIViewController(_ uiViewController: FootScanARViewController, context: Context) {}
+}
+
+
+/// A ring of 8 segments, one per direction around the foot: green once scanned from there.
+/// It is drawn as a map with the user at the bottom, so the gaps show which way to walk.
+final class SweepCoverageRing: UIView {
+    private var seen: UInt8 = 0
+    private var current: Int?
+    private let countLabel = UILabel()
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        backgroundColor = .clear
+        isOpaque = false
+        isUserInteractionEnabled = false
+        countLabel.textColor = .white
+        countLabel.font = .monospacedDigitSystemFont(ofSize: 20, weight: .semibold)
+        countLabel.textAlignment = .center
+        addSubview(countLabel)
+        isAccessibilityElement = true
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+
+    /// Dims the ring while frames are being skipped (phone too close or too far).
+    func setPaused(_ paused: Bool) {
+        let target: CGFloat = paused ? 0.35 : 1
+        if alpha != target { alpha = target }
+    }
+
+    func update(seen: UInt8, current: Int?) {
+        guard seen != self.seen || current != self.current else { return }
+        self.seen = seen
+        self.current = current
+        countLabel.text = "\(seen.nonzeroBitCount)/8"
+        accessibilityLabel = "\(seen.nonzeroBitCount) of 8 sides scanned"
+        setNeedsDisplay()
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        countLabel.frame = bounds
+    }
+
+    override func draw(_ rect: CGRect) {
+        let center = CGPoint(x: bounds.midX, y: bounds.midY)
+        let width: CGFloat = 10
+        let radius = min(bounds.width, bounds.height) / 2 - width / 2 - 4
+        let backdrop = UIBezierPath(arcCenter: center, radius: radius + width / 2 + 4, startAngle: 0, endAngle: 2 * .pi, clockwise: true)
+        UIColor.black.withAlphaComponent(0.45).setFill()
+        backdrop.fill()
+
+        // Turn the map so the sector the phone is in sits at the bottom of the ring.
+        let slice = CGFloat.pi / 4
+        let turn = CGFloat.pi / 2 - (CGFloat(current ?? 0) + 0.5) * slice
+        let gap: CGFloat = 0.07
+        for sector in 0..<8 {
+            let start = CGFloat(sector) * slice + turn + gap
+            let path = UIBezierPath(arcCenter: center, radius: radius, startAngle: start, endAngle: start + slice - 2 * gap, clockwise: true)
+            path.lineWidth = width
+            path.lineCapStyle = .round
+            let done = seen & (1 << UInt8(sector)) != 0
+            (done ? UIColor.systemGreen : UIColor.white.withAlphaComponent(0.3)).setStroke()
+            path.stroke()
+        }
+        if current != nil {
+            let dot = CGPoint(x: center.x, y: center.y + radius)
+            let marker = UIBezierPath(arcCenter: dot, radius: 4, startAngle: 0, endAngle: 2 * .pi, clockwise: true)
+            UIColor.white.setFill()
+            marker.fill()
+        }
+    }
 }
